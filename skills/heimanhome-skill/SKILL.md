@@ -1,6 +1,6 @@
 ---
 name: heimanhome-skill
-description: Query and control Heiman smart home devices - lights, AC, curtains, temperature and humidity, device logs, homes and rooms, scene editing and automations, device capabilities, alarm arm/disarm, alerts, messages and read-only firmware queries. Supports 8 locales (en/de/fr/es/pt/ar/ru/zh).
+description: Query and control Heiman smart home devices - lights, AC, curtains, temperature and humidity, device property history and aggregates, device logs, homes and rooms, scene editing and automations, device capabilities, alarm arm/disarm, alerts, messages and read-only firmware queries. Supports 8 locales (en/de/fr/es/pt/ar/ru/zh).
 version: 1.1.0
 author: smart-home-mcp maintainers
 ---
@@ -74,7 +74,7 @@ On a violation the server refuses execution **before** any upstream call and ret
 6. Brightness / curtain position is 0–100, AC temperature 16–32 °C; out-of-range values return a validation error.
 7. A nonexistent device ID returns "device not found" with a hint to call `list_devices` first.
 
-## Available tools (42)
+## Available tools (44)
 
 ### Devices and logs
 
@@ -84,8 +84,12 @@ On a violation the server refuses execution **before** any upstream call and ret
 | `get_device_status` | Single-device status and latest properties | `device_id` |
 | `get_device_latest_properties` | Read latest properties by identifier | `device_id`, `property_identifiers` |
 | `get_device_logs` | Property / event / online-offline logs | `device_id`, `data_type`, `start_time`, `end_time`, `page`, `page_size` |
+| `get_device_property_history` | Property time series (`identifier` / `value` / `timestamp`, ascending) from upstream history endpoint | `device_id`, `property_identifiers` (≤50; empty = all), `start_time`, `end_time`, `page`, `page_size` |
+| `get_device_property_aggregate` | Statistics (`count/min/max/avg/median/stddev/first/latest/range/delta`) for numeric properties, with optional buckets | `device_id`, `property_identifiers`, `start_time`, `end_time`, `page_size`, `bucket` (`none`/`hour`/`day`/`week`/`month`), `tz_offset_hours` (default 8), `max_buckets` (default 168) |
 | `get_device_capabilities` | **Discover real readable/writable properties and functionIds** | `device_id`, `include_panel` |
 | `whoami` | Current authorized identity and scopes | none |
+
+> `get_device_property_history` and `get_device_property_aggregate` both require `device:read`, use real thing-model identifiers (or `get_device_capabilities` / `get_product_catalog` to find them), and reject `start_time > end_time`. Aggregation skips non-numeric samples and counts them in `non_numeric_samples`. If `truncated` or `buckets_truncated` is true, the result is incomplete — narrow the time window or reduce identifiers.
 
 ### Device control
 
@@ -129,7 +133,7 @@ On a violation the server refuses execution **before** any upstream call and ret
 | Tool | Description | Key parameters |
 | --- | --- | --- |
 | `create_scene` | Create a manual/automatic scene | `home_id`, `name`, `group_id` (0 manual / 1 automatic), `description`, `actions`, `triggers`, `confirm`, `dry_run` |
-| `update_scene` | Update a scene (validates the ID exists first) | `scene_id`, `home_id`, `name`, `description`, `actions`, `triggers`, `enable`, `confirm`, `dry_run` |
+| `update_scene` | Update a scene (validates the ID exists first; auto-carries the `sceneType` (IFTTT/CA) required by upstream; use `ca_payload` for full CA-body edits) | `scene_id`, `home_id`, `name`, `description`, `actions`, `triggers`, `enable`, `scene_type`, `ca_payload`, `confirm`, `dry_run` |
 | `delete_scene` | Delete a scene (irreversible) | `scene_id`, `home_id`, `confirm`, `dry_run` |
 | `list_scene_capabilities` | List TCA capabilities usable in actions/triggers | `home_id` |
 
@@ -238,6 +242,22 @@ User: How were temperature and humidity over the last day?
 → use temperature/humidity for the overall stats and buckets[] for the hourly trend;
   mention it explicitly if truncated / buckets_truncated is true
 
+User: Show the temperature history of the living room sensor over the last 24 hours
+→ list_devices(keyword="living room")
+→ get_device_capabilities(device_id="dev-sensor-1")   # optional, find the real identifier
+→ get_device_property_history(device_id="dev-sensor-1",
+                               property_identifiers=["CurrentTemperature"],
+                               start_time=<now-86400>, end_time=<now>, page_size=200)
+→ entries are sorted by timestamp ascending; if truncated, narrow the window
+
+User: Average and peak brightness of the living room light last week
+→ get_device_property_aggregate(device_id="dev-light-1",
+                                 property_identifiers=["Brightness"],
+                                 start_time=<now-604800>, end_time=<now>,
+                                 bucket="day", tz_offset_hours=8, max_buckets=7)
+→ use stats for overall figures and buckets[] for the daily trend;
+  mention truncated / non_numeric_samples when present
+
 User: Create a scene that turns the lights off at 11 pm
 → create_scene_from_text(text="每天 23:00 关闭客厅灯", home_id="home-1")   # default dry_run
 → read description / payload / unresolved / warnings, show the inferred timer + action
@@ -292,7 +312,7 @@ The Chinese strings below are the **literal messages currently returned by the s
 ## Notes
 
 - Model `functionId` values are product-specific; the static fallback mapping can be overridden server-side via `HEIMAN_CAPABILITIES_FILE`.
-- The upstream platform has no dedicated temperature/humidity time-series endpoint; aggregation and `hour`/`day` bucketing are computed locally from property-report logs, so bucketing adds no upstream requests.
+- `get_temperature_humidity_aggregate` computes `hour`/`day` buckets locally from property-report logs (no dedicated upstream time-series endpoint), so bucketing adds no upstream requests. `get_device_property_aggregate` reads the upstream history endpoint and buckets locally, with `hour`/`day`/`week`/`month` support.
 - For control tools, `success` means the command was accepted — **not** that the device executed it.
 - `dry_run=true` never occupies an `idempotent_key`: you may preview and then send the real command with the same key. A real command with a repeated key returns the first result instead of issuing a second command.
 - Inputs and outputs are bounded. If you receive `payload_too_large`, `响应体 ... 超过上限`, `调用过于频繁` or a timeout, narrow `page_size` / the time window or split the work — **do not immediately retry the identical call**.

@@ -30,40 +30,63 @@ The full tool list, parameters and dialogue examples are in [`skills/heimanhome-
 
 ---
 
-## 1. Connect and authorize
+## Publishing as a public MCP server (not WorkBuddy-only)
 
-1. Add `https://spmcp.heimanhome.com/mcp` to your MCP client using one of the configurations below.
-2. Your client opens the authorization page. Sign in with your smart home account.
-3. Review the requested scopes. Read-only access is granted by default; tick write scopes only when you intend to control devices.
-4. Approve. The client stores the token; your upstream credentials never enter this repository.
+### 1. Deployment prerequisites
 
-Authorization uses OAuth 2.1 with PKCE. Client ID Metadata Documents, pre-registered clients and dynamic client registration are all accepted, so most MCP clients work without extra setup.
+| Requirement | Setting |
+| --- | --- |
+| Public HTTPS origin (TLS terminated at a reverse proxy) | `MCP_PUBLIC_BASE_URL=https://<domain>` |
+| Real upstream account, never the mock backend | `HEIMAN_MOCK=0`, `HEIMAN_CLIENT_ID`, `HEIMAN_CLIENT_SECRET` |
+| Multi-instance-safe encrypted state | `STORE_BACKEND=sqlite|redis` + `STORE_ENCRYPTION_KEYS` |
+| Tightened client allowlist | `OAUTH_ALLOWED_REDIRECT_HOSTS` (default covers mainstream clients; avoid `*`) |
+| Protocol | MCP `2026-07-28` preferred, `initialize`-era revisions accepted; Streamable HTTP `/mcp`, stdio for local use |
 
----
+`MCP_PUBLIC_BASE_URL` is the single source of truth for the MCP endpoint, the OAuth issuer and the RFC 8707 `resource` audience. Do not edit per-host URLs by hand.
 
-## 2. Client configuration
-
-### Generic `mcp.json`
-
-Claude Desktop, Cursor, Cline, Windsurf, Zed, VS Code + GitHub Copilot and MCP Inspector:
-
-```json
-{
-  "mcpServers": {
-    "heiman-smart-home": {
-      "type": "streamableHttp",
-      "url": "https://spmcp.heimanhome.com/mcp",
-      "timeout": 30000
-    }
-  }
-}
-```
-
-### Claude Code
+### 2. Render all publishing artifacts
 
 ```bash
-claude mcp add --transport http heiman-smart-home https://spmcp.heimanhome.com/mcp
+export MCP_PUBLIC_BASE_URL=https://<domain>
+python -m smart_home_mcp --render-publish
 ```
+
+This rewrites the remote URL in `server.json`, `mcp.json` and `connector-meta.json` in one pass and is idempotent. Then replace `io.github.<OWNER>/...` and the repository URL in `server.json` with a namespace and repository you actually control (the Registry verifies namespace ownership; it does **not** verify the remote URL).
+
+### 3. Publish to the MCP Registry
+
+Putting the files on GitHub does **not** list the server in the public MCP Registry. The repository is only the source of truth for the metadata; the Registry is a separate catalog at `https://registry.modelcontextprotocol.io`. Likewise, `claude mcp add` only registers the endpoint in one local client — it publishes nothing.
+
+Install the official publisher:
+
+```bash
+brew install mcp-publisher
+```
+
+Log in with a GitHub account that controls the namespace in `server.json`. The current name `io.github.heimanhome/heimanhome-mcp` requires access to the **heimanhome** GitHub org:
+
+```bash
+mcp-publisher login github
+```
+
+Validate, then publish:
+
+```bash
+mcp-publisher validate          # schema only, never publishes
+mcp-publisher publish
+```
+
+Use the dedicated `validate` subcommand. `publish` has **no** `--dry-run` option: in v1.8.9 an unknown flag is ignored, so `publish --dry-run` performs a real publish. Publishing is also immutable — a version cannot be published twice, so bump `version` in `server.json` for every subsequent release.
+
+The CLI reads `server.json` from the current directory; pass a path as a positional argument to override.
+
+Notes:
+
+- The Registry verifies ownership of the `name` namespace, **not** the `remotes[].url` domain. The endpoint only has to be publicly reachable over HTTPS.
+- There is no manual approval step: once schema, namespace and ownership checks pass, the listing is live.
+- For automated releases, use `mcp-publisher login github-oidc` in GitHub Actions with `permissions: id-token: write`.
+- Check the result at `https://registry.modelcontextprotocol.io/v0/servers/io.github.heimanhome%2Fheimanhome-mcp/versions/latest` (the `/` in the name must be URL-encoded as `%2F`).
+- Keep `description` within 100 characters or schema validation fails.
 
 ### Clients that only support stdio
 
